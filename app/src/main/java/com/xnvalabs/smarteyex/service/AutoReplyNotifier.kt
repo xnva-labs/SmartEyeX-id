@@ -6,8 +6,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.Manifest
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.xnvalabs.smarteyex.MainActivity
 import com.xnvalabs.smarteyex.R
 import com.xnvalabs.smarteyex.data.autoreply.AutoReplySettings
@@ -28,7 +32,17 @@ object AutoReplyNotifier {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun canNotify(context: Context): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    private fun canNotify(context: Context): Boolean {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return false
+
+        return NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
 
     private fun alertChannel(context: Context): NotificationManager? {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return null
@@ -73,7 +87,11 @@ object AutoReplyNotifier {
             .setContentIntent(open(context))
             .addAction(R.drawable.ic_notification, "Matikan", off)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(ID_ACTIVE, notification) }
+        try {
+            NotificationManagerCompat.from(context).notify(ID_ACTIVE, notification)
+        } catch (_: SecurityException) {
+            // Izin notifikasi mungkin dicabut ketika proses sedang berjalan.
+        }
     }
 
     fun cancelActive(context: Context) {
@@ -108,6 +126,13 @@ object AutoReplyNotifier {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(ID_ALERT_BASE + (contact.hashCode() and 0xFF), notification) }
+        try {
+            NotificationManagerCompat.from(context).notify(
+                ID_ALERT_BASE + (contact.hashCode() and 0xFF),
+                notification,
+            )
+        } catch (_: SecurityException) {
+            // Izin notifikasi mungkin dicabut ketika proses sedang berjalan.
+        }
     }
 }
