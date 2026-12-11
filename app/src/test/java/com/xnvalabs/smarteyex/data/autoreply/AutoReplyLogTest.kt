@@ -63,7 +63,10 @@ class AutoReplyLogTest {
     @Test
     fun logNeverNeedsMessageText() {
         // Antarmuka riwayat hanya memuat waktu, nama kontak, hasil, dan alasan singkat.
-        val fields = AutoReplyLogEntry::class.java.declaredFields.map { it.name }.toSet()
+        val fields = AutoReplyLogEntry::class.java.declaredFields
+            .filter { !it.isSynthetic && !java.lang.reflect.Modifier.isStatic(it.modifiers) }
+            .map { it.name }
+            .toSet()
         assertEquals(setOf("atMs", "contact", "outcome", "detail"), fields)
     }
 }
