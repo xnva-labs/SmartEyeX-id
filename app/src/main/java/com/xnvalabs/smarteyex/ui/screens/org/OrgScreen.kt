@@ -1,5 +1,7 @@
 package com.xnvalabs.smarteyex.ui.screens.org
 
+import androidx.compose.ui.Alignment
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
