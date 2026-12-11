@@ -6,9 +6,12 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.xnvalabs.smarteyex.MainActivity
 import com.xnvalabs.smarteyex.R
 import com.xnvalabs.smarteyex.data.reminder.ReminderRepository
@@ -68,8 +71,19 @@ class ReminderReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify(id, notification)
+        val hasNotificationPermission =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+
+        if (hasNotificationPermission) {
+            try {
+                NotificationManagerCompat.from(context).notify(id, notification)
+            } catch (_: SecurityException) {
+                // Pengingat tetap dijadwalkan ulang meskipun izin dicabut.
+            }
         }
 
         ReminderRepository.onAlarmFired(id)
