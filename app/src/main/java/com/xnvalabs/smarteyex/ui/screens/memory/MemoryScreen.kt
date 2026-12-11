@@ -60,6 +60,9 @@ import com.xnvalabs.smarteyex.ui.theme.TextPrimaryLight
 fun MemoryScreen(onBack: () -> Unit) {
     val memoryEnabled = PrivacyRepository.settings.value.memoryEnabled
     val allEntries = MemoryRepository.entries.value
+    val storageError = MemoryRepository.storageError.value
+    var operationError by remember { mutableStateOf<String?>(null) }
+    val storageAvailable = storageError == null
     val notes = allEntries.filter { it.type == MemoryType.NOTE }
     val preferences = allEntries.filter { it.type == MemoryType.PREFERENCE }
 
@@ -87,6 +90,13 @@ fun MemoryScreen(onBack: () -> Unit) {
 
             Spacer(modifier = Modifier.height(6.dp))
 
+            storageError?.let {
+                Text(it, fontSize = 12.sp, color = AccentOrange)
+            }
+            operationError?.let {
+                Text(it, fontSize = 12.sp, color = AccentOrange)
+            }
+
             if (!memoryEnabled) {
                 Text(
                     "Memory sedang OFF — nyalain di Privacy Control biar catatan kesimpen.",
@@ -108,7 +118,17 @@ fun MemoryScreen(onBack: () -> Unit) {
                 placeholder = "Catat ide baru...",
                 entries = notes,
                 memoryEnabled = memoryEnabled,
-                onAdd = { text -> MemoryRepository.addEntry(MemoryType.NOTE, "Note", text) },
+                storageAvailable = storageAvailable,
+                onAdd = { text ->
+                    runCatching { MemoryRepository.addEntry(MemoryType.NOTE, "Note", text) }
+                        .onSuccess { operationError = null }
+                        .onFailure { operationError = it.message ?: "Memory gagal disimpan." }
+                        .isSuccess
+                },
+                onDelete = { id ->
+                    runCatching { MemoryRepository.deleteEntry(id) }
+                        .onFailure { operationError = it.message ?: "Memory gagal dihapus." }
+                },
             )
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -118,7 +138,17 @@ fun MemoryScreen(onBack: () -> Unit) {
                 placeholder = "Mis. \"Gue suka jawaban singkat\"...",
                 entries = preferences,
                 memoryEnabled = memoryEnabled,
-                onAdd = { text -> MemoryRepository.addEntry(MemoryType.PREFERENCE, "Preference", text) },
+                storageAvailable = storageAvailable,
+                onAdd = { text ->
+                    runCatching { MemoryRepository.addEntry(MemoryType.PREFERENCE, "Preference", text) }
+                        .onSuccess { operationError = null }
+                        .onFailure { operationError = it.message ?: "Preferensi gagal disimpan." }
+                        .isSuccess
+                },
+                onDelete = { id ->
+                    runCatching { MemoryRepository.deleteEntry(id) }
+                        .onFailure { operationError = it.message ?: "Preferensi gagal dihapus." }
+                },
             )
         }
     }
@@ -130,7 +160,9 @@ private fun EntrySection(
     placeholder: String,
     entries: List<com.xnvalabs.smarteyex.data.memory.MemoryEntry>,
     memoryEnabled: Boolean,
-    onAdd: (String) -> Unit,
+    storageAvailable: Boolean,
+    onAdd: (String) -> Boolean,
+    onDelete: (String) -> Unit,
 ) {
     var draft by remember { mutableStateOf("") }
 
@@ -152,6 +184,7 @@ private fun EntrySection(
                 BasicTextField(
                     value = draft,
                     onValueChange = { draft = it },
+                    enabled = memoryEnabled && storageAvailable,
                     textStyle = TextStyle(color = TextPrimaryLight, fontSize = 14.sp),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -161,11 +194,8 @@ private fun EntrySection(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = AccentOrange,
-                modifier = Modifier.clickable {
-                    if (draft.isNotBlank() && memoryEnabled) {
-                        onAdd(draft.trim())
-                        draft = ""
-                    }
+                modifier = Modifier.clickable(enabled = draft.isNotBlank() && memoryEnabled && storageAvailable) {
+                    if (draft.isNotBlank() && memoryEnabled && storageAvailable && onAdd(draft.trim())) draft = ""
                 },
             )
         }
@@ -198,7 +228,7 @@ private fun EntrySection(
                             fontSize = 13.sp,
                             color = TextMutedLight,
                             modifier = Modifier
-                                .clickable { MemoryRepository.deleteEntry(entry.id) }
+                                .clickable(enabled = storageAvailable) { onDelete(entry.id) }
                                 .padding(start = 10.dp),
                         )
                     }

@@ -45,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xnvalabs.smarteyex.data.reminder.ReminderRepository
+import com.xnvalabs.smarteyex.ui.components.Pill
 import com.xnvalabs.smarteyex.ui.theme.AccentOrange
 import com.xnvalabs.smarteyex.ui.theme.LightBgWarm
 import com.xnvalabs.smarteyex.ui.theme.LightSurface
@@ -53,10 +54,8 @@ import com.xnvalabs.smarteyex.ui.theme.TextPrimaryLight
 import java.util.Calendar
 
 /**
- * Reminder & Alarm screen — feature #12, reached via the System screen's
- * "schedule" node. Reminders repeat daily (see ReminderReceiver's doc
- * comment) — this MVP doesn't yet support one-off or custom-day-of-week
- * reminders.
+ * Reminder & Alarm screen — local reminders with one-time, daily, weekly,
+ * and monthly recurrence. Local reminder content is encrypted at rest.
  *
  * On Android 12+, exact alarm scheduling needs SCHEDULE_EXACT_ALARM,
  * which — like Notification access in Tahap 5 — is granted through
@@ -71,9 +70,14 @@ import java.util.Calendar
 fun ReminderScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val reminders = ReminderRepository.reminders.value
+    val storageError = ReminderRepository.storageError.value
+    val alarmError = ReminderRepository.alarmError.value
     var titleDraft by remember { mutableStateOf("") }
     var pickedHour by remember { mutableStateOf<Int?>(null) }
     var pickedMinute by remember { mutableStateOf<Int?>(null) }
+    var repeatDraft by remember { mutableStateOf("daily") }
+    var leadDraft by remember { mutableStateOf(0) }
+    var operationError by remember { mutableStateOf<String?>(null) }
 
     var hasExactAlarm by remember { mutableStateOf(canScheduleExact(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -116,7 +120,20 @@ fun ReminderScreen(onBack: () -> Unit) {
             }
 
             Spacer(modifier = Modifier.height(6.dp))
-            Text("Reminder harian — nyala tiap hari di jam yang sama.", fontSize = 13.sp, color = TextMutedLight)
+            Text("Reminder dan alarm lokal dengan penyimpanan terenkripsi Android Keystore.", fontSize = 13.sp, color = TextMutedLight)
+
+            storageError?.let {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(it, fontSize = 12.sp, color = AccentOrange)
+            }
+            alarmError?.let {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(it, fontSize = 12.sp, color = AccentOrange)
+            }
+            operationError?.let {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(it, fontSize = 12.sp, color = AccentOrange)
+            }
 
             if (!hasExactAlarm) {
                 Spacer(modifier = Modifier.height(10.dp))
@@ -153,6 +170,22 @@ fun ReminderScreen(onBack: () -> Unit) {
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
+                Text("Ulangi", fontSize = 12.sp, color = TextMutedLight, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill("Sekali", repeatDraft == "none") { repeatDraft = "none" }
+                    Pill("Harian", repeatDraft == "daily") { repeatDraft = "daily" }
+                    Pill("Mingguan", repeatDraft == "weekly") { repeatDraft = "weekly" }
+                    Pill("Bulanan", repeatDraft == "monthly") { repeatDraft = "monthly" }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("Ingatkan lebih awal", fontSize = 12.sp, color = TextMutedLight, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill("Tepat waktu", leadDraft == 0) { leadDraft = 0 }
+                    Pill("1 jam", leadDraft == 60) { leadDraft = 60 }
+                    Pill("3 jam", leadDraft == 180) { leadDraft = 180 }
+                    Pill("H-1", leadDraft == 1440) { leadDraft = 1440 }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = if (pickedHour != null) "%02d:%02d".format(pickedHour, pickedMinute) else "Pilih jam",
@@ -178,14 +211,22 @@ fun ReminderScreen(onBack: () -> Unit) {
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = AccentOrange,
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.clickable(enabled = storageError == null) {
                             val h = pickedHour
                             val m = pickedMinute
                             if (titleDraft.isNotBlank() && h != null && m != null) {
-                                ReminderRepository.add(titleDraft.trim(), h, m)
-                                titleDraft = ""
-                                pickedHour = null
-                                pickedMinute = null
+                                operationError = null
+                                runCatching { ReminderRepository.add(titleDraft.trim(), h, m, repeatDraft, leadDraft) }
+                                    .onSuccess {
+                                        if (ReminderRepository.storageError.value == null) {
+                                            titleDraft = ""
+                                            pickedHour = null
+                                            pickedMinute = null
+                                            repeatDraft = "daily"
+                                            leadDraft = 0
+                                        }
+                                    }
+                                    .onFailure { operationError = it.message ?: "Reminder gagal disimpan." }
                             }
                         },
                     )
@@ -194,7 +235,7 @@ fun ReminderScreen(onBack: () -> Unit) {
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            if (reminders.isEmpty()) {
+            if (reminders.isEmpty() && storageError == null) {
                 Text("Belum ada reminder.", fontSize = 13.sp, color = TextMutedLight)
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -208,13 +249,29 @@ fun ReminderScreen(onBack: () -> Unit) {
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(r.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextPrimaryLight)
-                                Text("%02d:%02d setiap hari".format(r.hour, r.minute), fontSize = 12.sp, color = TextMutedLight)
+                                val anchor = Calendar.getInstance().apply { timeInMillis = r.dueAt }
+                                val recurrence = when (r.repeat) {
+                                    "none" -> "sekali · ${"%02d/%02d/%04d".format(anchor.get(Calendar.DAY_OF_MONTH), anchor.get(Calendar.MONTH) + 1, anchor.get(Calendar.YEAR))}"
+                                    "weekly" -> "setiap ${anchor.getDisplayName(Calendar.DAY_OF_WEEK, Calendar.LONG, java.util.Locale("id", "ID")).orEmpty()}"
+                                    "monthly" -> "setiap tanggal ${anchor.get(Calendar.DAY_OF_MONTH)}"
+                                    else -> "setiap hari"
+                                }
+                                val leadLabel = when (r.leadMinutes) {
+                                    0 -> ""
+                                    1440 -> " · ingatkan H-1"
+                                    else -> " · ingatkan ${r.leadMinutes / 60} jam sebelumnya"
+                                }
+                                Text("%02d:%02d · $recurrence$leadLabel".format(r.hour, r.minute), fontSize = 12.sp, color = TextMutedLight)
                             }
                             Text(
                                 "Hapus",
                                 fontSize = 12.sp,
                                 color = AccentOrange,
-                                modifier = Modifier.clickable { ReminderRepository.remove(r.id) },
+                                modifier = Modifier.clickable(enabled = storageError == null) {
+                                    operationError = null
+                                    runCatching { ReminderRepository.remove(r.id) }
+                                        .onFailure { operationError = it.message ?: "Reminder gagal dihapus." }
+                                },
                             )
                         }
                     }

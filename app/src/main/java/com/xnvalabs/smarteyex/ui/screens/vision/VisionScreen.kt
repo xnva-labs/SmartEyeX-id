@@ -23,13 +23,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,10 +79,11 @@ import kotlinx.coroutines.launch
  * shows a message and never touches CameraX) and the runtime CAMERA
  * permission (requested here if not yet granted).
  *
- * [onBack] fires from the "‹" button.
+ * [onBack] fires from the "‹" button. [onOpenLive] opens Kamera Live (docs/LIVE_VISION.md), the continuous
+ * camera mode; this screen's own camera is released first because the screen is left.
  */
 @Composable
-fun VisionScreen(onBack: () -> Unit) {
+fun VisionScreen(onBack: () -> Unit, onOpenLive: () -> Unit = {}) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -98,6 +102,9 @@ fun VisionScreen(onBack: () -> Unit) {
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var resultText by remember { mutableStateOf<String?>(null) }
     var isAnalyzing by remember { mutableStateOf(false) }
+    // Kamera depan opsional (rencana v2, 1.5): default belakang; tombol hanya muncul bila perangkat punya kamera depan.
+    var useFront by remember { mutableStateOf(false) }
+    var hasFront by remember { mutableStateOf(false) }
 
     LaunchedEffect(cameraEnabled) {
         if (cameraEnabled && !hasPermission) {
@@ -113,7 +120,7 @@ fun VisionScreen(onBack: () -> Unit) {
     }
 
     Box(modifier = Modifier.fillMaxSize().background(LightBgWarm)) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 28.dp)) {
+        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 28.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "‹",
@@ -156,6 +163,7 @@ fun VisionScreen(onBack: () -> Unit) {
                             .height(360.dp)
                             .background(LightSurface, RoundedCornerShape(16.dp)),
                     ) {
+                        key(useFront) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
@@ -164,6 +172,8 @@ fun VisionScreen(onBack: () -> Unit) {
                                 cameraProviderFuture.addListener({
                                     val provider = cameraProviderFuture.get()
                                     cameraProvider = provider
+                                    hasFront = runCatching { provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false)
+                                    val selector = if (useFront && hasFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                                     val preview = Preview.Builder().build().also {
                                         it.setSurfaceProvider(previewView.surfaceProvider)
                                     }
@@ -173,7 +183,7 @@ fun VisionScreen(onBack: () -> Unit) {
                                         provider.unbindAll()
                                         provider.bindToLifecycle(
                                             lifecycleOwner,
-                                            CameraSelector.DEFAULT_BACK_CAMERA,
+                                            selector,
                                             preview,
                                             capture,
                                         )
@@ -182,6 +192,17 @@ fun VisionScreen(onBack: () -> Unit) {
                                 }, ContextCompat.getMainExecutor(ctx))
                                 previewView
                             },
+                        )
+                        }
+                    }
+
+                    if (hasFront) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = if (useFront) "🔄 Pakai kamera belakang" else "🔄 Pakai kamera depan",
+                            fontSize = 13.sp,
+                            color = AccentOrange,
+                            modifier = Modifier.clickable(enabled = !isAnalyzing) { useFront = !useFront },
                         )
                     }
 
@@ -223,6 +244,23 @@ fun VisionScreen(onBack: () -> Unit) {
                     ) {
                         Text(
                             text = if (isAnalyzing) "Menganalisis..." else "📷 Ambil & Analisis",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentOrange,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(LightSurface, RoundedCornerShape(14.dp))
+                            .clickable(enabled = !isAnalyzing) { onOpenLive() }
+                            .padding(16.dp),
+                    ) {
+                        Text(
+                            text = "🎥 Kamera Live (terus-menerus, video tidak disimpan)",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = AccentOrange,

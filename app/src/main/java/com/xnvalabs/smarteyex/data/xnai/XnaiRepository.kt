@@ -1,72 +1,48 @@
 package com.xnvalabs.smarteyex.data.xnai
 
+import com.xnvalabs.smarteyex.data.memory.AgeCalculator
 import com.xnvalabs.smarteyex.data.memory.MemoryRepository
+import com.xnvalabs.smarteyex.data.reengage.ReEngagementRepository
 import com.xnvalabs.smarteyex.data.memory.MemoryType
-import com.xnvalabs.smarteyex.data.privacy.PrivacyRepository
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.xnvalabs.smarteyex.data.net.ApiClient
+import com.xnvalabs.smarteyex.data.net.CloudGate
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
+
+/** Jawaban XNAI. [crisis] true berarti ini balasan protokol krisis (statis) dan UI harus menampilkan tombol bantuan. */
+data class XnaiReply(val text: String, val crisis: Boolean = false)
 
 /**
- * Tahap 3 (Backend XNAI) — talks to whatever XNAI backend ends up hosting
- * the actual model. Kept intentionally dumb on the client side: this app
- * sends the user's message, a short context string (profile fields +
- * preferences from Tahap 2/feature #31, see [buildContext]), the
- * conversation history, and the think mode, then just displays whatever
- * "reply" string comes back. Model choice, prompting, and any
- * multi-step reasoning all live server-side — swapping the model or the
- * whole backend later never touches this file's contract.
+ * XNAI chat. The model, prompting and (for Enterprise accounts) retrieval over the organization's
+ * knowledge base all live on the SmartEyeX server (POST /v1/xnai/chat); this client sends the user's
+ * message, a short context string, the conversation history and the think mode, and shows the reply.
  *
- * Uses plain HttpURLConnection + org.json (both built into the Android
- * SDK) instead of Retrofit/OkHttp/Ktor — same "no dependency before it's
- * earned" rule as Privacy/Memory. Worth revisiting once streaming
- * responses or interceptors are actually needed.
- *
- * Every call checks [PrivacyRepository]'s cloud-processing toggle first
- * and returns a failure instead of ever hitting the network when it's
- * off — this is the one enforcement point for that toggle, same pattern
- * as PrivacyRepository/MemoryRepository.
- *
- * IMPORTANT — this is client-side wiring only. There is no XNAI backend
- * deployed yet: [endpointUrl] is blank by default, so every call fails
- * with a clear "endpoint belum diisi" message until an actual server
- * exists and this is pointed at it. No settings UI exists yet either —
- * that's a later refinement once a real endpoint exists to configure.
+ * Nothing leaves the phone unless [CloudGate] passes: the Cloud Processing toggle must be ON and the
+ * user must be signed in to a server. The server enforces the same consent independently.
  */
 object XnaiRepository {
-    /** Expects a POST endpoint at "$endpointUrl/chat" — see [sendMessage]. */
-    var endpointUrl: String = ""
-
+    /** Versi lama: hanya teks. Dipakai jalur kacamata dan perencana belajar. */
     suspend fun sendMessage(
         userText: String,
         history: List<XnaiMessage>,
         thinkMode: String,
-    ): Result<String> = withContext(Dispatchers.IO) {
-        if (!PrivacyRepository.settings.value.cloudProcessingEnabled) {
-            return@withContext Result.failure(
-                IllegalStateException("Cloud Processing OFF — aktifkan di Privacy Control."),
-            )
-        }
-        if (endpointUrl.isBlank()) {
-            return@withContext Result.failure(
-                IllegalStateException("Endpoint XNAI belum diisi — set XnaiRepository.endpointUrl."),
-            )
-        }
+    ): Result<String> = sendMessageDetailed(userText, history, thinkMode).map { it.text }
 
-        runCatching {
-            val connection = URL("$endpointUrl/chat").openConnection() as HttpURLConnection
-            connection.requestMethod = "POST"
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.doOutput = true
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-
+    suspend fun sendMessageDetailed(
+        userText: String,
+        history: List<XnaiMessage>,
+        thinkMode: String,
+    ): Result<XnaiReply> {
+        // Protokol krisis jalan paling awal: sebelum CloudGate dan sebelum jaringan, supaya pesan berisiko
+        // tidak pernah dijawab dengan "Cloud Processing belum diizinkan" atau galat koneksi.
+        val local = CrisisGuard.assess(userText)
+        if (local != CrisisGuard.LEVEL_NONE) {
+            ReEngagementRepository.noteCrisis()
+            return Result.success(XnaiReply(CrisisGuard.replyFor(local), crisis = true))
+        }
+        CloudGate.check()?.let { return Result.failure(IllegalStateException(it)) }
+        return try {
             val body = JSONObject().apply {
                 put("message", userText)
                 put("thinkMode", thinkMode)
@@ -74,33 +50,30 @@ object XnaiRepository {
                 put(
                     "history",
                     JSONArray().apply {
-                        history.forEach { msg ->
-                            put(JSONObject().apply { put("role", msg.role); put("text", msg.text) })
-                        }
+                        history.forEach { msg -> put(JSONObject().put("role", msg.role).put("text", msg.text)) }
                     },
                 )
             }
-
-            OutputStreamWriter(connection.outputStream).use { it.write(body.toString()) }
-
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val responseText = BufferedReader(InputStreamReader(stream)).use { it.readText() }
-
-            if (code !in 200..299) {
-                error("XNAI backend error ($code): $responseText")
+            val res = ApiClient.call("POST", "/v1/xnai/chat", body)
+            var reply = res.getString("reply")
+            val cites = res.optJSONArray("citations")
+            if (cites != null && cites.length() > 0) {
+                val titles = (0 until cites.length()).map { cites.getJSONObject(it).optString("title") }.filter { it.isNotBlank() }.distinct()
+                if (titles.isNotEmpty()) reply += "\n\nSumber: " + titles.joinToString(", ")
             }
-
-            JSONObject(responseText).getString("reply")
+            Result.success(
+                XnaiReply(reply, crisis = res.optBoolean("crisis", false)).also { if (it.crisis) ReEngagementRepository.noteCrisis() },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.describe(e)))
         }
     }
 
     /**
-     * Context string sent with every message: profile fields (Tahap 2)
-     * plus preferences (feature #31, "Gue lebih suka jawaban singkat"
-     * style entries) — both live in MemoryRepository as different
-     * MemoryTypes, concatenated here into one plain-text block the
-     * backend's prompt can drop straight in.
+     * Context string sent with every message: profile fields plus preferences (see MemoryRepository),
+     * concatenated into one plain-text block the server's prompt treats as data about the user.
      */
     private fun buildContext(): String {
         val entries = MemoryRepository.entries.value
@@ -110,6 +83,10 @@ object XnaiRepository {
         val parts = mutableListOf<String>()
         if (profile.isNotEmpty()) {
             parts += "Profile: " + profile.joinToString("; ") { "${it.title}: ${it.content}" }
+            // Umur dihitung dari BirthInfo supaya jawaban menyesuaikan, tanpa pengguna mengisi dua kali.
+            profile.firstOrNull { it.title.equals("BirthInfo", ignoreCase = true) }
+                ?.let { AgeCalculator.ageYears(it.content) }
+                ?.let { parts += "Umur: $it tahun" }
         }
         if (preferences.isNotEmpty()) {
             parts += "Preferences: " + preferences.joinToString("; ") { it.content }

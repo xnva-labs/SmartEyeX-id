@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,7 +62,7 @@ fun DeviceScreen(onBack: () -> Unit) {
     val privacy = PrivacyRepository.settings.value
 
     Box(modifier = Modifier.fillMaxSize().background(LightBgWarm)) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 28.dp)) {
+        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 28.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "‹",
@@ -88,6 +90,9 @@ fun DeviceScreen(onBack: () -> Unit) {
                     "%.1f GB bebas dari %.1f GB".format(status.storageFreeGb, status.storageTotalGb),
                 )
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            GlassesSection()
 
             Spacer(modifier = Modifier.height(16.dp))
             Text("PRIVACY & PERMISSIONS", fontSize = 11.sp, color = TextMutedLight, fontWeight = FontWeight.Bold)

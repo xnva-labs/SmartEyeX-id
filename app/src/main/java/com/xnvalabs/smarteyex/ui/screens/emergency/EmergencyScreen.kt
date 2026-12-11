@@ -152,6 +152,24 @@ fun EmergencyScreen(onBack: () -> Unit) {
                     Text("Simpan Kontak", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AccentOrange)
                 }
             }
+
+            Spacer(modifier = Modifier.height(24.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(LightSurface, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+            ) {
+                Text("LAGI BERAT ATAU PENGEN MENYAKITI DIRI?", fontSize = 10.sp, color = TextMutedLight, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "Kamu tidak harus sendirian. Hubungi layanan konseling krisis atau orang terdekat yang bisa datang. Aplikasi ini tidak bisa memanggil bantuan untukmu.",
+                    fontSize = 12.sp,
+                    color = TextPrimaryLight,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                CrisisHelpActions(textColor = Color.White, noteColor = TextMutedLight)
+            }
         }
     }
 }

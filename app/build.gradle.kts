@@ -6,6 +6,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Address of the SmartEyeX server this build talks to by default (users can change it in the app).
+// Set with  -PXNVA_API_BASE_URL=https://api.example.com  or the XNVA_API_BASE_URL environment variable.
+// Empty is valid: self-hosters then enter their own server in the app. HTTPS is mandatory (plain HTTP only for the emulator).
+val apiBaseUrl: String = ((project.findProperty("XNVA_API_BASE_URL") as String?) ?: System.getenv("XNVA_API_BASE_URL") ?: "").trim().trimEnd('/')
+require(apiBaseUrl.isEmpty() || apiBaseUrl.startsWith("https://") || apiBaseUrl.startsWith("http://10.0.2.2")) {
+    "XNVA_API_BASE_URL harus diawali https:// (http://10.0.2.2 hanya untuk emulator)"
+}
+
 android {
     namespace = "com.xnvalabs.smarteyex"
     // Google Play: new apps and updates must target API 36 (since Aug 31, 2026).
@@ -17,8 +25,9 @@ android {
         // AlarmManager.canScheduleExactAlarms() (API 31+) directly.
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
     }
 
     // Release signing comes from environment variables (set as GitHub
@@ -55,6 +64,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -84,4 +94,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$cameraX")
     implementation("androidx.camera:camera-lifecycle:$cameraX")
     implementation("androidx.camera:camera-view:$cameraX")
+
+    // JVM unit tests: protocol codec vs. reference vectors (src/test)
+    testImplementation("junit:junit:4.13.2")
 }

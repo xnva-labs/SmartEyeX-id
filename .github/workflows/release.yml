@@ -2,6 +2,7 @@ name: Release AAB (Play Store)
 
 # Manual: builds a signed .aab for upload to Google Play Console.
 # Needs GitHub Secrets: KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
+# Optional repository variable XNVA_API_BASE_URL (https://...): default server address baked into the build.
 on:
   workflow_dispatch:
 
@@ -25,6 +26,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          XNVA_API_BASE_URL: ${{ vars.XNVA_API_BASE_URL }}
         run: gradle :app:bundleRelease
       - uses: actions/upload-artifact@v4
         with:

@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
@@ -77,6 +79,7 @@ private val systemMenu = listOf(
     SystemNode("enterprise", "ENTERPRISE"),
     SystemNode("library", "PERPUSTAKAAN"),
     SystemNode("progress", "PROGRESS"),
+    SystemNode("education", "EDUCATIONAL MODE"),
     SystemNode("schedule", "SCHEDULE"),
 )
 
@@ -109,6 +112,10 @@ private val systemMenu = listOf(
 fun SystemScreen(
     onNodeSelected: (String) -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    /** Geser ke kanan dari dashboard: jendela notifikasi (B5). */
+    onSwipeRight: () -> Unit = {},
+    /** Geser ke kiri dari dashboard: pengingat. */
+    onSwipeLeft: () -> Unit = {},
 ) {
     var selectedId by remember { mutableStateOf<String?>(null) }
 
@@ -128,7 +135,23 @@ fun SystemScreen(
         y = sin(pupilAngle * 1.3f) * 0.35f,
     )
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(onSwipeRight, onSwipeLeft) {
+                val threshold = 96.dp.toPx()
+                var total = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { total = 0f },
+                    onDragEnd = {
+                        if (total > threshold) onSwipeRight() else if (total < -threshold) onSwipeLeft()
+                        total = 0f
+                    },
+                    onDragCancel = { total = 0f },
+                    onHorizontalDrag = { _, dx -> total += dx },
+                )
+            },
+    ) {
         val density = LocalDensity.current
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
@@ -237,6 +260,13 @@ fun SystemScreen(
 
             // Header — glass pill with a ticking clock, top of screen.
             SystemHeader(modifier = Modifier.align(Alignment.TopCenter))
+
+            // Mic ON/OFF — bottom center.
+            MicPill(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 28.dp),
+            )
 
             // Settings icon — top-right corner.
             SettingsIconButton(

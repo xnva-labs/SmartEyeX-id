@@ -23,6 +23,7 @@ object PrivacyRepository {
     private const val KEY_MEMORY = "memory_enabled"
     private const val KEY_CLOUD = "cloud_processing_enabled"
     private const val KEY_FACE = "face_recognition_enabled"
+    private const val KEY_MEMORY_SYNC = "memory_sync_enabled"
 
     private lateinit var prefs: SharedPreferences
     private var initialized = false
@@ -41,6 +42,7 @@ object PrivacyRepository {
             memoryEnabled = prefs.getBoolean(KEY_MEMORY, false),
             cloudProcessingEnabled = prefs.getBoolean(KEY_CLOUD, false),
             faceRecognitionEnabled = prefs.getBoolean(KEY_FACE, false),
+            memorySyncEnabled = prefs.getBoolean(KEY_MEMORY_SYNC, false),
         )
         initialized = true
     }
@@ -48,8 +50,20 @@ object PrivacyRepository {
     fun setCameraEnabled(enabled: Boolean) = update { it.copy(cameraEnabled = enabled) }
     fun setMicrophoneEnabled(enabled: Boolean) = update { it.copy(microphoneEnabled = enabled) }
     fun setMemoryEnabled(enabled: Boolean) = update { it.copy(memoryEnabled = enabled) }
-    fun setCloudProcessingEnabled(enabled: Boolean) = update { it.copy(cloudProcessingEnabled = enabled) }
+    /** Set by MainActivity: mirrors the Cloud Processing toggle to the server, which enforces it too. */
+    var onCloudChanged: ((Boolean) -> Unit)? = null
+
+    fun setCloudProcessingEnabled(enabled: Boolean) {
+        update { it.copy(cloudProcessingEnabled = enabled) }
+        onCloudChanged?.invoke(enabled)
+    }
+
+    /** Mirrors account-scoped consent returned by the server without sending a write back. */
+    fun setCloudProcessingEnabledFromServer(enabled: Boolean) =
+        update { it.copy(cloudProcessingEnabled = enabled) }
     fun setFaceRecognitionEnabled(enabled: Boolean) = update { it.copy(faceRecognitionEnabled = enabled) }
+    /** Only PersonalDataSyncRepository may set this after the server confirms consent. */
+    fun setMemorySyncEnabledLocal(enabled: Boolean) = update { it.copy(memorySyncEnabled = enabled) }
 
     /**
      * Wipes stored data and resets the memory toggle. Tahap 2 (Memory)
@@ -72,6 +86,7 @@ object PrivacyRepository {
             .putBoolean(KEY_MEMORY, next.memoryEnabled)
             .putBoolean(KEY_CLOUD, next.cloudProcessingEnabled)
             .putBoolean(KEY_FACE, next.faceRecognitionEnabled)
+            .putBoolean(KEY_MEMORY_SYNC, next.memorySyncEnabled)
             .apply()
     }
 }

@@ -69,10 +69,18 @@ fun PinLockScreen(mode: PinMode, onDone: () -> Unit, onCancel: (() -> Unit)? = n
         if (entered.length == 4) {
             when (stage) {
                 Stage.UNLOCK -> {
-                    if (AuthRepository.verify(entered)) {
+                    val verification = runCatching { AuthRepository.verify(entered) }
+                    if (verification.getOrDefault(false)) {
                         onDone()
                     } else {
-                        error = "PIN salah, coba lagi"
+                        val wait = AuthRepository.lockRemainingSeconds()
+                        error = if (verification.isFailure) {
+                            "Perlindungan PIN perangkat gagal. Periksa keamanan perangkat lalu coba lagi."
+                        } else if (wait > 0) {
+                            "Terlalu banyak percobaan. Coba lagi dalam $wait detik"
+                        } else {
+                            "PIN salah, coba lagi"
+                        }
                         entered = ""
                     }
                 }
@@ -83,8 +91,13 @@ fun PinLockScreen(mode: PinMode, onDone: () -> Unit, onCancel: (() -> Unit)? = n
                 }
                 Stage.CONFIRM_NEW -> {
                     if (entered == firstPin) {
-                        AuthRepository.setPin(entered)
-                        onDone()
+                        val stored = runCatching { AuthRepository.setPin(entered) }
+                        if (stored.isSuccess) {
+                            onDone()
+                        } else {
+                            entered = ""
+                            error = "PIN tidak dapat disimpan dengan aman di Android Keystore."
+                        }
                     } else {
                         error = "PIN gak cocok, ulangi dari awal"
                         entered = ""

@@ -99,6 +99,7 @@ fun ProfileScreen(onBack: () -> Unit) {
     val titleAlpha = remember { Animatable(0f) }
     val panelAlphas = remember { profileFields.map { Animatable(0f) } }
     val memoryEnabled = PrivacyRepository.settings.value.memoryEnabled
+    val memoryStorageError = MemoryRepository.storageError.value
 
     LaunchedEffect(Unit) {
         delay(1000) // ProfileVoid hold, matches prototype's 1000ms
@@ -165,6 +166,14 @@ fun ProfileScreen(onBack: () -> Unit) {
                     fontStyle = FontStyle.Italic,
                     modifier = Modifier.padding(top = 6.dp),
                 )
+                memoryStorageError?.let {
+                    Text(
+                        text = it,
+                        color = AccentOrange,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
                 if (!memoryEnabled) {
                     Text(
                         text = "Memory OFF — aktifkan di Privacy Control biar tersimpan.",
@@ -184,7 +193,7 @@ fun ProfileScreen(onBack: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 profileFields.forEachIndexed { i, field ->
-                    IdPanel(field = field, alpha = panelAlphas[i].value)
+                    IdPanel(field = field, alpha = panelAlphas[i].value, enabled = memoryEnabled && memoryStorageError == null)
                 }
             }
         }
@@ -192,10 +201,24 @@ fun ProfileScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun IdPanel(field: ProfileField, alpha: Float) {
+private fun IdPanel(field: ProfileField, alpha: Float, enabled: Boolean) {
     var text by remember { mutableStateOf(MemoryRepository.getProfileValue(field.label) ?: "") }
     var focused by remember { mutableStateOf(false) }
+    var dirty by remember { mutableStateOf(false) }
     val shiftFraction = if (field.shiftRight) 0.09f else -0.09f
+
+    fun persistDraft() {
+        if (!dirty || !enabled) return
+        runCatching { MemoryRepository.upsertProfileField(field.label, text) }
+        dirty = false
+    }
+
+    LaunchedEffect(text, dirty, enabled) {
+        if (dirty && enabled) {
+            delay(500L)
+            persistDraft()
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth(0.82f)) {
         val density = LocalDensity.current
@@ -231,14 +254,18 @@ private fun IdPanel(field: ProfileField, alpha: Float) {
                 }
                 BasicTextField(
                     value = text,
-                    onValueChange = {
-                        text = it
-                        MemoryRepository.upsertProfileField(field.label, it)
+                    onValueChange = { value ->
+                        text = value
+                        dirty = true
                     },
+                    enabled = enabled,
                     textStyle = TextStyle(color = ProfileTitleText, fontSize = 14.sp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .onFocusChanged { focused = it.isFocused },
+                        .onFocusChanged {
+                            focused = it.isFocused
+                            if (!it.isFocused) persistDraft()
+                        },
                 )
             }
         }

@@ -4,43 +4,51 @@ import android.content.Context
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.NotificationManagerCompat
 
-/** One real notification captured by SmartEyeXNotificationListener. */
-data class RawNotification(val app: String, val msg: String, val timestamp: Long)
+/** One real Android notification captured by SmartEyeXNotificationListener. */
+data class RawNotification(
+    val app: String,
+    val sender: String,
+    val msg: String,
+    val timestamp: Long,
+    val key: String,
+)
+
+/** Kartu teks untuk notifikasi yang seharusnya dibacakan tetapi speaker kacamata tidak tersedia (rencana v2, 1.7). */
+data class TextCard(val sender: String, val message: String, val reason: String)
+
+enum class ReplyResult { SENT, SERVICE_UNAVAILABLE, NOTIFICATION_EXPIRED, NO_REPLY_ACTION, SEND_FAILED }
 
 /**
- * Bridge between SmartEyeXNotificationListener (a system service, with no
- * Activity/Compose lifecycle of its own) and NotificationListenerScreen.
- * The service calls [push] whenever Android delivers a real notification;
- * the screen just observes [notifications] and re-ranks/displays them —
- * same reactive-state pattern as PrivacyRepository/MemoryRepository.
- *
- * Deliberately no privacy gating here: notification access is already
- * gated by Android's own system permission (the service simply never
- * receives callbacks until the user grants "Notification access" in
- * Settings). There's no separate Privacy Control toggle for this yet —
- * unlike Camera/Mic/Memory/Cloud, this category wasn't part of the
- * PrivacySettings schema from Tahap 1, and extending that schema is a
- * separate decision, not bundled into this piece.
+ * Bridge between NotificationListenerService and the Compose screen.
+ * Notification content is kept in memory only; reply sending is delegated back to the live
+ * listener service so the original app's PendingIntent and RemoteInput are never persisted.
  */
 object NotificationRepository {
     private const val MAX_KEPT = 30
 
     var notifications = mutableStateOf(emptyList<RawNotification>())
         private set
+    var modeStatus = mutableStateOf<String?>(null)
+    var textCard = mutableStateOf<TextCard?>(null)
 
-    fun push(app: String, msg: String) {
-        notifications.value = (listOf(RawNotification(app, msg, System.currentTimeMillis())) + notifications.value)
+    @Volatile
+    var replyHandler: ((notificationKey: String, reply: String) -> ReplyResult)? = null
+
+    fun push(app: String, sender: String, msg: String, key: String): Boolean {
+        if (key.isBlank() || msg.isBlank()) return false
+        val isNew = notifications.value.none { it.key == key }
+        notifications.value = (listOf(RawNotification(app, sender, msg, System.currentTimeMillis(), key)) + notifications.value)
+            .distinctBy { it.key }
             .take(MAX_KEPT)
+        return isNew
     }
 
-    /**
-     * Whether the user has granted system "Notification access" to this
-     * app. Shared by NotificationListenerScreen (Tahap 5) and
-     * MediaRepository (feature #28 Media Assistant) — both ride the same
-     * NotificationListenerService grant, Android just uses it for two
-     * different APIs (notification capture vs. media session access).
-     * One place to check it, so both screens stay in sync.
-     */
+    fun sendReply(notificationKey: String, reply: String): ReplyResult {
+        if (reply.isBlank()) return ReplyResult.SEND_FAILED
+        return replyHandler?.invoke(notificationKey, reply.trim()) ?: ReplyResult.SERVICE_UNAVAILABLE
+    }
+
+    /** Whether the user has granted Android's system notification-listener access. */
     fun isAccessGranted(context: Context): Boolean =
         context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
 }

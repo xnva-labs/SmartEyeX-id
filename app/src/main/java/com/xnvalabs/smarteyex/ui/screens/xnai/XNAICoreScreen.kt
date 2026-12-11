@@ -52,7 +52,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xnvalabs.smarteyex.data.xnai.XnaiMessage
+import com.xnvalabs.smarteyex.data.xnai.XnaiReply
 import com.xnvalabs.smarteyex.data.xnai.XnaiRepository
+import com.xnvalabs.smarteyex.ui.screens.emergency.CrisisHelpActions
 import com.xnvalabs.smarteyex.ui.theme.XnaiAiBubbleBg
 import com.xnvalabs.smarteyex.ui.theme.XnaiAiBubbleBorder
 import com.xnvalabs.smarteyex.ui.theme.XnaiAvatarIrisInner
@@ -96,7 +98,7 @@ private fun ThinkMode.colorB(): Color = when (this) {
 
 private fun ThinkMode.colorC(): Color? = if (this == ThinkMode.SUPER) XnaiSuperC else null
 
-private data class ChatMessage(val text: String, val isUser: Boolean)
+private data class ChatMessage(val text: String, val isUser: Boolean, val crisis: Boolean = false)
 
 /**
  * XNAI Core Screen — native translation, first screen built under the
@@ -110,13 +112,12 @@ private data class ChatMessage(val text: String, val isUser: Boolean)
  * prototype's SVG (viewBox 100×400), not a generic approximation, so the
  * jagged silhouette matches exactly, just re-rendered in Compose Canvas.
  *
- * Tahap 3 (Backend XNAI): sending a message now calls [XnaiRepository]
- * instead of showing a canned reply — the typing indicator stays up for
- * as long as the real network call takes. This only actually talks to a
- * model once a backend is deployed and XnaiRepository.endpointUrl is
- * pointed at it; until then every send surfaces XnaiRepository's own
- * "endpoint belum diisi" message as the AI's reply, same bubble, so the
- * chat flow can still be tested end-to-end. The call also silently
+ * Tahap 3 (Backend XNAI): sending a message calls [XnaiRepository], which
+ * talks to the SmartEyeX server (docs/openapi.yaml). The typing indicator
+ * stays up for as long as the real network call takes. If the user is not
+ * signed in, Cloud Processing is OFF, or the server has no model provider
+ * configured, the reason is shown as the AI's reply in the same bubble, so
+ * the chat flow stays testable end-to-end. The call also silently
  * respects the Cloud Processing toggle from Tahap 1 and pulls in
  * whatever profile fields Tahap 2 has saved, so replies can reference
  * them once a real backend is live.
@@ -146,17 +147,17 @@ fun XNAICoreScreen(onBack: () -> Unit) {
             val history = messages.value.dropLast(1).map {
                 XnaiMessage(role = if (it.isUser) "user" else "assistant", text = it.text)
             }
-            val result = XnaiRepository.sendMessage(
+            val result = XnaiRepository.sendMessageDetailed(
                 userText = last.text,
                 history = history,
                 thinkMode = mode.label,
             )
             isTyping = false
-            val replyText = result.fold(
+            val reply = result.fold(
                 onSuccess = { it },
-                onFailure = { e -> e.message ?: "Gagal menghubungi XNAI backend." },
+                onFailure = { e -> XnaiReply(e.message ?: "Gagal menghubungi XNAI backend.") },
             )
-            messages.value = messages.value + ChatMessage(replyText, isUser = false)
+            messages.value = messages.value + ChatMessage(reply.text, isUser = false, crisis = reply.crisis)
         }
         if (messages.value.isNotEmpty()) {
             listState.animateScrollToItem(messages.value.size)
@@ -503,7 +504,13 @@ private fun MessageBubble(msg: ChatMessage) {
                 )
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
-            Text(text = msg.text, color = XnaiTextPrimary, fontSize = 13.sp, lineHeight = 18.sp)
+            Column {
+                Text(text = msg.text, color = XnaiTextPrimary, fontSize = 13.sp, lineHeight = 18.sp)
+                if (msg.crisis) {
+                    Box(modifier = Modifier.height(10.dp))
+                    CrisisHelpActions(textColor = XnaiTextPrimary)
+                }
+            }
         }
     }
 }

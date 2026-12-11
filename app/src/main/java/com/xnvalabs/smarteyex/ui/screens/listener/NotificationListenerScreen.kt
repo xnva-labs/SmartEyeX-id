@@ -1,6 +1,9 @@
 package com.xnvalabs.smarteyex.ui.screens.listener
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.speech.RecognizerIntent
 import android.provider.Settings
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -10,6 +13,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +28,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,12 +59,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.xnvalabs.smarteyex.data.notifications.NotificationRepository
+import com.xnvalabs.smarteyex.data.notifications.NotificationPreferencesRepository
+import com.xnvalabs.smarteyex.data.notifications.RawNotification
+import com.xnvalabs.smarteyex.data.notifications.ReplyResult
+import com.xnvalabs.smarteyex.data.net.ApiClient
 import com.xnvalabs.smarteyex.ui.theme.ListenerBgBottom
 import com.xnvalabs.smarteyex.ui.theme.ListenerBgLower
 import com.xnvalabs.smarteyex.ui.theme.ListenerBgMid
@@ -79,22 +92,21 @@ import com.xnvalabs.smarteyex.ui.theme.ListenerStatusActive
 import com.xnvalabs.smarteyex.ui.theme.ListenerTextDark
 import com.xnvalabs.smarteyex.ui.theme.ListenerToggleOff
 import com.xnvalabs.smarteyex.ui.theme.ListenerToggleOn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import kotlin.random.Random
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val APP_LIST = listOf("WhatsApp", "Telegram", "Instagram", "Gmail", "YouTube", "System")
 private val MODE_OPTIONS = listOf("\uD83D\uDCF3 GETAR", "\uD83D\uDD0A SPEAK", "\uD83D\uDD14 DERING", "\uD83D\uDD07 SENYAP")
 
 private data class NotifItem(val app: String, val msg: String, val time: String, val rank: Int)
 
 /**
- * Notification Listener Screen — native translation. Unlike most other
- * screens, this one required NO theme-pivot decision: the prototype
- * itself is already a white→green gradient with no purple/navy anywhere
- * in its palette, so this ports close to 1:1 on color.
+ * Notification Listener screen using the application's established green visual system.
  *
  * Tahap 5 update: the feed shown here is real notifications from
  * [NotificationRepository] (fed by SmartEyeXNotificationListener), not
@@ -104,20 +116,35 @@ private data class NotifItem(val app: String, val msg: String, val time: String,
  * Settings after granting it updates the banner without a restart. The
  * access check itself lives in [NotificationRepository.isAccessGranted],
  * shared with MediaScreen (feature #28) since both ride the same grant.
- * Priority ranking, mode selection, and voice-reply toggle are all still
- * local UI state, same as before.
+ * Reply assistance is opt-in: XNAI suggestions require a user action and server consent;
+ * dictation and sending use the Android speech activity and the source app's RemoteInput action.
+ * Priority ranking and notification modes remain local preferences.
  *
- * [onBack] fires from the "‹" button.
+ * [onBack] fires from the "‹" button. [onOpenAssistant] opens the Asisten screen (WhatsApp auto-reply, voice commands).
  */
 @Composable
-fun NotificationListenerScreen(onBack: () -> Unit) {
+fun NotificationListenerScreen(onBack: () -> Unit, onOpenAssistant: () -> Unit = {}) {
     val context = LocalContext.current
-    var priorityOrder by remember { mutableStateOf(listOf("WhatsApp", "Telegram", "Gmail")) }
+    NotificationPreferencesRepository.init(context)
+    var priorityOrder by remember { mutableStateOf(NotificationPreferencesRepository.priorityOrder()) }
     var voiceReplyOn by remember { mutableStateOf(false) }
-    var selectedMode by remember { mutableStateOf(0) }
+    var selectedMode by remember { mutableStateOf(NotificationPreferencesRepository.modeIndex()) }
     var editorSlot by remember { mutableStateOf<Int?>(null) }
     var mistSurge by remember { mutableStateOf(false) }
     var corePulse by remember { mutableStateOf(false) }
+    var replyTarget by remember { mutableStateOf<RawNotification?>(null) }
+    var replySuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var replyText by remember { mutableStateOf<String?>(null) }
+    var replyStatus by remember { mutableStateOf<String?>(null) }
+    var replyLoading by remember { mutableStateOf(false) }
+    var preferenceStatus by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            replyText = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
+            replyStatus = if (replyText == null) "Ucapan tidak menghasilkan teks. Coba ulangi." else "Periksa teks hasil dikte sebelum mengirim."
+        }
+    }
 
     var hasAccess by remember { mutableStateOf(NotificationRepository.isAccessGranted(context)) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -183,6 +210,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp)
                 .padding(top = 24.dp, bottom = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -222,6 +250,8 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                 )
             }
 
+            AssistantLink(onOpen = onOpenAssistant)
+
             SectionShell(title = "LIVE LISTENER") {
                 NotifStream(items = notifications)
             }
@@ -232,17 +262,156 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                     onToggle = {
                         voiceReplyOn = !voiceReplyOn
                         if (voiceReplyOn) corePulse = true
+                        if (!voiceReplyOn) {
+                            replyTarget = null
+                            replySuggestions = emptyList()
+                            replyText = null
+                            replyStatus = null
+                        }
                     },
                 )
             }
 
-            SectionShell(title = "NOTIFICATION MODE") {
-                ModeGrid(selected = selectedMode, onSelect = { selectedMode = it })
+            if (voiceReplyOn) {
+                SectionShell(
+                    title = "AI REPLY ASSISTANT",
+                    subtitle = "Saran dikirim ke XNAI hanya setelah Anda menekan tombol. Balasan tidak dikirim sebelum Anda memilih dan mengonfirmasi.",
+                ) {
+                    val latest = rawFeed.firstOrNull()
+                    if (latest == null) {
+                        Text("Belum ada notifikasi yang dapat dibalas.", color = ListenerSectionSub, fontSize = 11.sp)
+                    } else {
+                        Text(
+                            "Target: ${latest.app} · ${latest.sender.ifBlank { "pengirim tidak diketahui" }}",
+                            color = ListenerTextDark, fontSize = 11.sp,
+                        )
+                        Text(
+                            text = if (replyLoading) "Meminta saran XNAI…" else "Buat saran balasan dari notifikasi terbaru",
+                            color = ListenerSignalRing, fontSize = 12.sp,
+                            modifier = Modifier.clickable(enabled = !replyLoading) {
+                                scope.launch {
+                                    replyLoading = true
+                                    replyStatus = null
+                                    replySuggestions = emptyList()
+                                    replyText = null
+                                    try {
+                                        val response = ApiClient.call(
+                                            "POST", "/v1/xnai/reply-suggestions",
+                                            JSONObject().put("app", latest.app)
+                                                .put("sender", latest.sender)
+                                                .put("message", latest.msg)
+                                                .put("tone", "ramah"),
+                                        )
+                                        val array = response.optJSONArray("suggestions")
+                                        replySuggestions = if (array == null) emptyList() else
+                                            (0 until array.length()).map { array.optString(it).trim() }.filter { it.isNotBlank() }.take(3)
+                                        replyTarget = latest
+                                        replyStatus = if (replySuggestions.isEmpty()) "XNAI tidak mengembalikan saran balasan." else "Pilih satu saran, lalu konfirmasi pengiriman."
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        replyStatus = ApiClient.describe(e)
+                                    } finally {
+                                        replyLoading = false
+                                    }
+                                }
+                            }.padding(vertical = 6.dp),
+                        )
+                    }
+                    replySuggestions.forEach { suggestion ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (replyText == suggestion) ListenerModeSelectedBg else ListenerCardBg, RoundedCornerShape(12.dp))
+                                .border(1.dp, if (replyText == suggestion) ListenerModeSelectedBorder else ListenerCardBorder, RoundedCornerShape(12.dp))
+                                .clickable { replyText = suggestion }
+                                .padding(12.dp),
+                        ) {
+                            Text(suggestion, color = ListenerTextDark, fontSize = 12.sp)
+                        }
+                    }
+                    if (latest != null) {
+                        Text(
+                            "DIKTEKAN DENGAN SUARA",
+                            color = ListenerSignalRing, fontSize = 12.sp,
+                            modifier = Modifier.clickable {
+                                replyTarget = latest
+                                replyStatus = null
+                                try {
+                                    speechLauncher.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+                                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Ucapkan balasan untuk ${latest.sender.ifBlank { latest.app }}")
+                                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                                    })
+                                } catch (_: ActivityNotFoundException) {
+                                    replyStatus = "Layanan pengenalan suara tidak tersedia pada perangkat ini."
+                                }
+                            }.padding(vertical = 8.dp),
+                        )
+                    }
+                    replyText?.let { draft ->
+                        Text("Target: ${replyTarget?.app ?: "-"}", color = ListenerSectionSub, fontSize = 11.sp)
+                        Text("Balasan: $draft", color = ListenerTextDark, fontSize = 12.sp)
+                        Text(
+                            "KONFIRMASI KIRIM BALASAN",
+                            color = ListenerSignalRing, fontSize = 12.sp,
+                            modifier = Modifier.clickable {
+                                val target = replyTarget
+                                if (target != null) {
+                                    replyStatus = when (NotificationRepository.sendReply(target.key, draft)) {
+                                        ReplyResult.SENT -> "Balasan dikirim ke aplikasi sumber."
+                                        ReplyResult.SERVICE_UNAVAILABLE -> "Layanan notifikasi tidak aktif. Buka ulang Notification Listener."
+                                        ReplyResult.NOTIFICATION_EXPIRED -> "Notifikasi sudah tidak aktif; pilih notifikasi terbaru."
+                                        ReplyResult.NO_REPLY_ACTION -> "Aplikasi sumber tidak menyediakan tindakan balas cepat untuk notifikasi ini."
+                                        ReplyResult.SEND_FAILED -> "Aplikasi sumber menolak pengiriman balasan."
+                                    }
+                                    if (replyStatus == "Balasan dikirim ke aplikasi sumber.") {
+                                        replyText = null
+                                        replySuggestions = emptyList()
+                                        replyTarget = null
+                                    }
+                                }
+                            }.padding(vertical = 8.dp),
+                        )
+                    }
+                    replyStatus?.let { Text(it, color = ListenerSectionSub, fontSize = 11.sp) }
+                }
+            }
+
+            SectionShell(
+                title = "NOTIFICATION MODE",
+                subtitle = "Getar memakai vibrator ponsel; Speak dan Dering memakai speaker kacamata terhubung; Senyap menonaktifkan sinyal tambahan SmartEyeX.",
+            ) {
+                ModeGrid(selected = selectedMode, onSelect = { mode ->
+                    runCatching { NotificationPreferencesRepository.setModeIndex(mode) }
+                        .onSuccess { selectedMode = mode; preferenceStatus = null }
+                        .onFailure { preferenceStatus = it.message ?: "Mode notifikasi gagal disimpan." }
+                })
+                preferenceStatus?.let { Text(it, color = ListenerSectionSub, fontSize = 11.sp) }
+                NotificationRepository.modeStatus.value?.let { Text(it, color = ListenerSectionSub, fontSize = 11.sp) }
+                NotificationRepository.textCard.value?.let { card ->
+                    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Text(
+                            listOf(card.sender, card.message).filter { it.isNotBlank() }.joinToString(": "),
+                            color = ListenerSectionSub,
+                            fontSize = 13.sp,
+                        )
+                        Text(card.reason, color = ListenerSectionSub, fontSize = 11.sp)
+                        Text(
+                            "Tutup",
+                            color = ListenerSectionSub,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { NotificationRepository.textCard.value = null }.padding(top = 4.dp),
+                        )
+                    }
+                }
             }
 
             SectionShell(
                 title = "PRIORITAS NOTIFIKASI",
-                subtitle = "Tentukan aplikasi yang harus diproses terlebih dahulu.",
+                subtitle = "Atur urutan aplikasi pada feed. Perubahan disimpan di perangkat.",
             ) {
                 PriorityList(order = priorityOrder, onSlotClick = { editorSlot = it })
             }
@@ -257,8 +426,10 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                     val existing = next.indexOf(app)
                     if (existing != -1) next.removeAt(existing)
                     next.add(slot.coerceIn(0, next.size), app)
-                    priorityOrder = next.take(3)
-                    editorSlot = null
+                    val updated = next.take(3)
+                    runCatching { NotificationPreferencesRepository.setPriorityOrder(updated) }
+                        .onSuccess { priorityOrder = updated; editorSlot = null }
+                        .onFailure { preferenceStatus = it.message ?: "Prioritas notifikasi gagal disimpan." }
                 },
                 onDismiss = { editorSlot = null },
             )
@@ -285,6 +456,30 @@ private fun AccessBanner(onOpenSettings: () -> Unit) {
         Column(modifier = Modifier.weight(1f)) {
             Text("Izin notifikasi belum aktif", color = ListenerTextDark, fontSize = 12.5.sp)
             Text("Ketuk buat buka Settings & aktifin akses", color = ListenerSectionSub, fontSize = 11.sp)
+        }
+        Text("›", color = ListenerSignalRing, fontSize = 16.sp, modifier = Modifier.alpha(0.7f))
+    }
+}
+
+@Composable
+private fun AssistantLink(onOpen: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ListenerCardBg, RoundedCornerShape(14.dp))
+            .border(1.dp, ListenerCardBorder, RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onOpen,
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Asisten: balas otomatis dan perintah suara", color = ListenerTextDark, fontSize = 12.5.sp)
+            Text("Balas WhatsApp saat layar mati, putar lagu, atur volume", color = ListenerSectionSub, fontSize = 11.sp)
         }
         Text("›", color = ListenerSignalRing, fontSize = 16.sp, modifier = Modifier.alpha(0.7f))
     }
@@ -669,7 +864,7 @@ private fun PriorityEditorSheet(
             Text("PRIORITY ${slotIndex + 1}", color = ListenerTextDark, fontFamily = FontFamily.Monospace, fontSize = 12.sp, letterSpacing = 2.sp)
             Text("Pilih aplikasi", color = ListenerSectionSub, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp, bottom = 14.dp))
 
-            APP_LIST.forEach { app ->
+            NotificationPreferencesRepository.availableApps.forEach { app ->
                 val checked = app == currentApp
                 Row(
                     modifier = Modifier

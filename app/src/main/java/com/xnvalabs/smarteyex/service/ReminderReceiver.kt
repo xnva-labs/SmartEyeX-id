@@ -12,11 +12,12 @@ import androidx.core.app.NotificationManagerCompat
 import com.xnvalabs.smarteyex.MainActivity
 import com.xnvalabs.smarteyex.R
 import com.xnvalabs.smarteyex.data.reminder.ReminderRepository
+import com.xnvalabs.smarteyex.data.reminder.ReminderScheduleCalculator
 
 /**
  * Fires when a scheduled reminder's AlarmManager alarm goes off. Shows a
- * system notification, then reschedules itself 24h later via
- * [ReminderRepository.rescheduleNextDay] — reminders in SmartEyeX are
+ * system notification, then schedules the next recurrence via
+ * [ReminderRepository.onAlarmFired] — reminders in SmartEyeX are
  * daily-repeating by default, matching the feature spec's "Ingetin gue
  * jam 7 buat belajar" style examples (a recurring habit reminder, not a
  * one-off).
@@ -33,16 +34,24 @@ import com.xnvalabs.smarteyex.data.reminder.ReminderRepository
  */
 class ReminderReceiver : BroadcastReceiver() {
     companion object {
-        const val EXTRA_TITLE = "extra_title"
         const val EXTRA_ID = "extra_id"
+        const val EXTRA_EVENT_AT = "extra_event_at"
         private const val CHANNEL_ID = "smarteyex_reminders"
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        val title = intent.getStringExtra(EXTRA_TITLE) ?: "Reminder"
         val id = intent.getIntExtra(EXTRA_ID, 0)
+        if (id <= 0) return
 
         ReminderRepository.init(context)
+        val reminder = ReminderRepository.find(id) ?: return
+        val eventAt = intent.getLongExtra(EXTRA_EVENT_AT, 0L)
+        val early = if (reminder.leadMinutes > 0 && eventAt > 0L) {
+            ReminderScheduleCalculator.leadText(eventAt, System.currentTimeMillis(), reminder.hour, reminder.minute)
+        } else {
+            ""
+        }
+        val title = if (early.isEmpty()) reminder.title else "${reminder.title} ($early)"
         ensureChannel(context)
         val openApp = PendingIntent.getActivity(
             context,
@@ -63,7 +72,7 @@ class ReminderReceiver : BroadcastReceiver() {
             NotificationManagerCompat.from(context).notify(id, notification)
         }
 
-        ReminderRepository.rescheduleNextDay(id)
+        ReminderRepository.onAlarmFired(id)
     }
 
     private fun ensureChannel(context: Context) {

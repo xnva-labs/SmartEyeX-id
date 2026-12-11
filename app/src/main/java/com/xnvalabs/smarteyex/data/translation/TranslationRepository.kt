@@ -1,62 +1,24 @@
 package com.xnvalabs.smarteyex.data.translation
 
-import com.xnvalabs.smarteyex.data.privacy.PrivacyRepository
-import com.xnvalabs.smarteyex.data.xnai.XnaiRepository
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.xnvalabs.smarteyex.data.net.ApiClient
+import com.xnvalabs.smarteyex.data.net.CloudGate
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
- * Feature #9 (Translation) — same "model lives server-side" backend as
- * Tahap 3's XNAI chat and Tahap 4's Computer Vision: POSTs text to
- * "$endpointUrl/translate" and displays whatever "translated" string
- * comes back. Reuses [XnaiRepository.endpointUrl] — one backend, one
- * place to point it at, same as [com.xnvalabs.smarteyex.data.vision.VisionRepository].
- *
- * Gated by cloudProcessingEnabled only (translation has no camera/mic
- * component, so there's nothing else to check) — same enforcement
- * pattern as every other backend-calling repository here.
+ * Feature #9 (Translation): POST /v1/xnai/translate on the SmartEyeX server, same backend as XNAI chat and
+ * vision. Gated by [CloudGate] (Cloud Processing ON and signed in); translation has no camera/mic component.
  */
 object TranslationRepository {
-    suspend fun translate(text: String, targetLanguage: String): Result<String> = withContext(Dispatchers.IO) {
-        if (!PrivacyRepository.settings.value.cloudProcessingEnabled) {
-            return@withContext Result.failure(
-                IllegalStateException("Cloud Processing OFF — aktifkan di Privacy Control."),
-            )
-        }
-        if (XnaiRepository.endpointUrl.isBlank()) {
-            return@withContext Result.failure(
-                IllegalStateException("Endpoint XNAI belum diisi — set XnaiRepository.endpointUrl."),
-            )
-        }
-
-        runCatching {
-            val connection = URL("${XnaiRepository.endpointUrl}/translate").openConnection() as HttpURLConnection
-            connection.requestMethod = "POST"
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.doOutput = true
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-
-            val body = JSONObject().apply {
-                put("text", text)
-                put("targetLanguage", targetLanguage)
-            }
-            OutputStreamWriter(connection.outputStream).use { it.write(body.toString()) }
-
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val responseText = BufferedReader(InputStreamReader(stream)).use { it.readText() }
-            if (code !in 200..299) {
-                error("Translation backend error ($code): $responseText")
-            }
-
-            JSONObject(responseText).getString("translated")
+    suspend fun translate(text: String, targetLanguage: String): Result<String> {
+        CloudGate.check()?.let { return Result.failure(IllegalStateException(it)) }
+        return try {
+            val body = JSONObject().put("text", text).put("targetLanguage", targetLanguage)
+            Result.success(ApiClient.call("POST", "/v1/xnai/translate", body).getString("translated"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(ApiClient.describe(e)))
         }
     }
 }
